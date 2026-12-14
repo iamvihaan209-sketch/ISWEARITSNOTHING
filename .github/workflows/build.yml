@@ -326,14 +326,14 @@ jobs:
         run: |
           set -euo pipefail
 
-          SOURCE="$GITHUB_WORKSPACE/.github/themedaria/stopfollowingme/dontyodare/pleasebrowhy/iswear/iwilldoit/fineyoucanseeit/logo.png"
+          SOURCE="$GITHUB_WORKSPACE/.github/themedaria/stopfollowingme/dontyodare/pleasebrowhy/iswear/iwilldoit/fineyoucanseeit/logo.jpg"
 
           OUTPUT="$HOME/chromium/src/chrome/app/theme/chromium/mac"
 
           mkdir -p "$OUTPUT"
 
           if [[ ! -f "$SOURCE" ]]; then
-            echo "::error::Custom logo.png not found."
+            echo "::error::Custom logo.jpg not found."
             exit 1
           fi
 
@@ -448,6 +448,14 @@ jobs:
               fill=255
           )
 
+          def ImageChops_add(a, b):
+              from PIL import ImageChops
+              return ImageChops.lighter(a, b)
+
+          def ImageChops_multiply(a, b):
+              from PIL import ImageChops
+              return ImageChops.multiply(a, b)
+
           # Combine outer ring petals and center circle.
           combined = Image.new("L", (SIZE, SIZE), 0)
           combined = ImageChops_add(outer, center_mask)
@@ -463,13 +471,6 @@ jobs:
 
           print(f"Created {output}")
 
-          def ImageChops_add(a, b):
-              from PIL import ImageChops
-              return ImageChops.lighter(a, b)
-
-          def ImageChops_multiply(a, b):
-              from PIL import ImageChops
-              return ImageChops.multiply(a, b)
           PY
 
           "$RUNNER_TEMP/icon-venv/bin/python" \
