@@ -1,130 +1,550 @@
-name: Build Vihaanium (Empty Repo + Patches)
+
+name: Build Vihaanium
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/build.yml'
+      - '.github/themedaria/**'
+      - 'patches/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vihaanium-macos-intel
+  cancel-in-progress: false
 
 jobs:
-  build-vihaanium:
+  build:
+    name: Vihaanium macOS 12 x64
     runs-on: macos-15-intel
     timeout-minutes: 350
 
     env:
       SCCACHE_GHA_ENABLED: "true"
-      MACOSX_DEPLOYMENT_TARGET: "12.0"
+      SCCACHE_CACHE_SIZE: "8G"
+      TARGET_CPU: "x64"
+      MAC_DEPLOYMENT_TARGET: "12.0"
+      CHROMIUM_DIR: ${{ github.workspace }}/../chromium
 
     steps:
-      - name: Checkout your repo (contains logo.png & optional patches/)
+      # --------------------------------------------------
+      # 1. Repository setup
+      # --------------------------------------------------
+
+      - name: Checkout Vihaanium configuration
         uses: actions/checkout@v4
 
-      - name: Verify Xcode & free disk space
+      - name: Display runner information
         run: |
-          sudo defaults -currentHost write /Library/Preferences/com.apple.powerlogd SMCMonitorCadence 0
-          sudo killall PerfPowerServices || true
-          sudo rm -rf /Applications/Xcode_15*.app /Library/Developer/CoreSimulator/*
-          ls "$(xcode-select -p)/Platforms/MacOSX.platform/Developer/SDKs"
+          echo "=== SYSTEM ==="
+          sw_vers
+          uname -a
+          sysctl -n machdep.cpu.brand_string
+
+          echo "=== DISK ==="
           df -h
 
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.6
+          echo "=== XCODE ==="
+          xcodebuild -version
 
-      - name: Install depot_tools
+      # --------------------------------------------------
+      # 2. macOS runner optimization
+      # --------------------------------------------------
+
+      - name: Fix PerfPowerServices CPU bug
         run: |
-          git clone --depth=1 https://googlesource.com "$HOME/depot_tools"
-          echo "$HOME/depot_tools" >> $GITHUB_PATH
+          sudo defaults -currentHost write \
+            /Library/Preferences/com.apple.powerlogd \
+            SMCMonitorCadence 0
 
-      - name: Fetch Chromium, apply patches, rebrand & shape icon
+          sudo killall PerfPowerServices || true
+
+      - name: Remove unnecessary Xcode installations
+        shell: bash
         run: |
-          mkdir -p "$HOME/chromium" && cd "$HOME/chromium"
-          fetch --no-history chromium
-          cd src
+          set -euo pipefail
 
-          # 1. Apply any .patch or .diff files from your repo's patches/ directory
-          if [ -d "$GITHUB_WORKSPACE/patches" ]; then
-            for p in "$GITHUB_WORKSPACE/patches"/*.patch "$GITHUB_WORKSPACE/patches"/*.diff; do
-              if [ -f "$p" ]; then
-                echo "Applying patch: $(basename "$p")"
-                git apply --verbose "$p"
-              fi
-            done
+          ACTIVE_XCODE="$(xcode-select -p)"
+          KEEP_XCODE=""
+
+          if [[ "$ACTIVE_XCODE" == /Applications/*.app/Contents/Developer ]]; then
+            KEEP_XCODE="${ACTIVE_XCODE%/Contents/Developer}"
           fi
 
-          # 2. Patch macOS 12 deployment target & suppress macOS 13+ availability errors
-          sed -i '' 's/mac_deployment_target = "13.0"/mac_deployment_target = "12.0"/g' build/config/mac/mac_sdk.gni
-          sed -i '' 's/mac_min_system_version = "13.0"/mac_min_system_version = "12.0"/g' build/config/mac/mac_sdk.gni
-          sed -i '' 's/-Wunguarded-availability/-Wno-unguarded-availability/g' build/config/compiler/BUILD.gn
+          echo "Active Xcode: $ACTIVE_XCODE"
+          echo "Preserving: ${KEEP_XCODE:-Command Line Tools}"
 
-          # 3. Rebrand Chromium -> Vihaanium
-          sed -i '' 's/Chromium/Vihaanium/g' chrome/app/theme/chromium/BRANDING
-          sed -i '' 's/Chromium/Vihaanium/g' chrome/app/chromium_strings.grd
+          for XCODE in /Applications/Xcode*.app; do
+            [[ -d "$XCODE" ]] || continue
 
-          # 4. Mask logo.png into the Chromium 3-petal + center orb shape
-          python3 -m pip install --quiet pillow
-          ICON_SRC="$GITHUB_WORKSPACE/.github/themedaria/stopfollowingme/dontyodare/pleasebrowhy/iswear/iwilldoit/fineyoucanseeit/logo.png"
-
-          python3 - "$ICON_SRC" "shaped_logo.png" << 'EOF'
-          import sys, math
-          from PIL import Image, ImageDraw
-
-          src = Image.open(sys.argv[1]).convert("RGBA").resize((1024, 1024), Image.LANCZOS)
-          size = 1024
-          cx = cy = size // 2
-          outer_r, inner_r, gap_r = 490, 215, 240
-          out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-
-          ring_mask = Image.new("L", (size, size), 0)
-          draw = ImageDraw.Draw(ring_mask)
-          draw.ellipse((cx - outer_r, cy - outer_r, cx + outer_r, cy + outer_r), fill=255)
-          draw.ellipse((cx - gap_r, cy - gap_r, cx + gap_r, cy + gap_r), fill=0)
-          for angle_deg in (-90, 30, 150):
-              rad = math.radians(angle_deg)
-              rad_end = math.radians(angle_deg + 55)
-              draw.line([
-                  (cx + gap_r * math.cos(rad), cy + gap_r * math.sin(rad)),
-                  (cx + (outer_r + 20) * math.cos(rad_end), cy + (outer_r + 20) * math.sin(rad_end))
-              ], fill=0, width=22)
-
-          out = Image.alpha_composite(out, Image.composite(src, Image.new("RGBA", (size, size), (0, 0, 0, 0)), ring_mask))
-
-          center_mask = Image.new("L", (size, size), 0)
-          ImageDraw.Draw(center_mask).ellipse((cx - inner_r, cy - inner_r, cx + inner_r, cy + inner_r), fill=255)
-          out = Image.alpha_composite(out, Image.composite(src, Image.new("RGBA", (size, size), (0, 0, 0, 0)), center_mask))
-
-          out.save(sys.argv[2], "PNG")
-          EOF
-
-          mkdir -p Vihaanium.iconset
-          for size in 16 32 64 128 256 512; do
-            sips -z $size $size "shaped_logo.png" --out "Vihaanium.iconset/icon_${size}x${size}.png"
-            double=$((size * 2))
-            sips -z $double $double "shaped_logo.png" --out "Vihaanium.iconset/icon_${size}x${size}@2x.png"
+            if [[ "$XCODE" == "$KEEP_XCODE" ]]; then
+              echo "Keeping $XCODE"
+            else
+              echo "Removing $XCODE"
+              sudo rm -rf "$XCODE"
+            fi
           done
-          iconutil -c icns Vihaanium.iconset -o chrome/app/theme/chromium/mac/app.icns
-          rm -rf Vihaanium.iconset shaped_logo.png
 
-      - name: Setting up the build (gn gen)
-        working-directory: ${{ env.HOME }}/chromium/src
+          # Remove unavailable simulator devices.
+          xcrun simctl delete unavailable || true
+
+          # Remove unused simulator runtimes.
+          for RUNTIME_DIR in \
+            /Library/Developer/CoreSimulator/Profiles/Runtimes/*.simruntime \
+            "$HOME/Library/Developer/CoreSimulator/Profiles/Runtimes/"*.simruntime
+          do
+            [[ -d "$RUNTIME_DIR" ]] || continue
+
+            echo "Removing $RUNTIME_DIR"
+            sudo rm -rf "$RUNTIME_DIR"
+          done
+
+          echo "=== REMAINING DISK ==="
+          df -h
+
+      # --------------------------------------------------
+      # 3. Install depot_tools
+      # --------------------------------------------------
+
+      - name: Install Chromium depot_tools
         run: |
+          git clone \
+            https://chromium.googlesource.com/chromium/tools/depot_tools.git \
+            "$HOME/depot_tools"
+
+          echo "$HOME/depot_tools" >> "$GITHUB_PATH"
+
+      # --------------------------------------------------
+      # 4. Enable sccache
+      # --------------------------------------------------
+
+      - name: Configure sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: Verify sccache
+        run: |
+          sccache --version
+          echo "SCCACHE_GHA_ENABLED=$SCCACHE_GHA_ENABLED"
+
+      # --------------------------------------------------
+      # 5. Check available disk space
+      # --------------------------------------------------
+
+      - name: Check Chromium build storage requirements
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          AVAILABLE_KB="$(df -Pk "$HOME" | awk 'NR==2 {print $4}')"
+          REQUIRED_KB=$((80 * 1024 * 1024))
+
+          echo "Available: $((AVAILABLE_KB / 1024 / 1024)) GB"
+          echo "Required: 80 GB"
+
+          if (( AVAILABLE_KB < REQUIRED_KB )); then
+            echo "::error::Insufficient disk space for a Chromium build."
+            echo "::error::A runner with at least 80 GB free storage is required."
+            exit 1
+          fi
+
+      # --------------------------------------------------
+      # 6. Fetch Chromium
+      # --------------------------------------------------
+
+      - name: Fetch Chromium source
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$HOME/chromium"
+          cd "$HOME/chromium"
+
+          fetch --no-history chromium
+
+          echo "=== CHROMIUM CHECKOUT ==="
+          cd src
+          git log -1 --oneline
+
+      # --------------------------------------------------
+      # 7. Apply optional user patches
+      # --------------------------------------------------
+
+      - name: Apply optional patches
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SRC="$HOME/chromium/src"
+          PATCH_DIR="$GITHUB_WORKSPACE/patches"
+
+          if [[ ! -d "$PATCH_DIR" ]]; then
+            echo "No patches directory. Skipping."
+            exit 0
+          fi
+
+          PATCH_COUNT=0
+
+          while IFS= read -r -d '' PATCH; do
+            echo "Applying: $PATCH"
+
+            git -C "$SRC" apply --check "$PATCH"
+            git -C "$SRC" apply "$PATCH"
+
+            PATCH_COUNT=$((PATCH_COUNT + 1))
+          done < <(
+            find "$PATCH_DIR" -type f \
+              \( -name '*.patch' -o -name '*.diff' \) \
+              -print0
+          )
+
+          echo "Applied $PATCH_COUNT patches."
+
+      # --------------------------------------------------
+      # 8. macOS 12 compatibility modifications
+      # --------------------------------------------------
+
+      - name: Patch macOS deployment target
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$HOME/chromium/src"
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          path = Path("build/config/mac/mac_sdk.gni")
+          content = path.read_text()
+
+          for variable in (
+              "mac_deployment_target",
+              "mac_min_system_version",
+          ):
+              pattern = (
+                  rf'(?m)^(\s*{variable}\s*=\s*)"[^"]+"'
+              )
+
+              content, count = re.subn(
+                  pattern,
+                  rf'\g<1>"12.0"',
+                  content,
+                  count=1,
+              )
+
+              if count != 1:
+                  raise RuntimeError(
+                      f"Could not patch {variable} in {path}"
+                  )
+
+          path.write_text(content)
+          print("macOS deployment target set to 12.0")
+          PY
+
+      - name: Patch compiler availability warnings
+        run: |
+          set -euo pipefail
+
+          cd "$HOME/chromium/src"
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("build/config/compiler/BUILD.gn")
+          content = path.read_text()
+
+          old = "-Wunguarded-availability"
+          new = "-Wno-unguarded-availability"
+
+          count = content.count(old)
+
+          if count == 0:
+              raise RuntimeError(
+                  "Expected compiler availability flag was not found."
+              )
+
+          path.write_text(content.replace(old, new))
+
+          print(f"Replaced {count} compiler warning flags.")
+          PY
+
+      # --------------------------------------------------
+      # 9. Vihaanium branding
+      # --------------------------------------------------
+
+      - name: Rebrand Chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$HOME/chromium/src"
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          files = [
+              Path("chrome/app/theme/chromium/BRANDING"),
+              Path("chrome/app/chromium_strings.grd"),
+          ]
+
+          for path in files:
+              if not path.is_file():
+                  raise FileNotFoundError(path)
+
+              content = path.read_text()
+
+              count = content.count("Chromium")
+
+              if count == 0:
+                  raise RuntimeError(
+                      f"No Chromium branding found in {path}"
+                  )
+
+              path.write_text(
+                  content.replace("Chromium", "Vihaanium")
+              )
+
+              print(f"Rebranded {count} occurrences in {path}")
+          PY
+
+      # --------------------------------------------------
+      # 10. Generate custom Chromium-shaped icon
+      # --------------------------------------------------
+
+      - name: Install Pillow
+        run: |
+          python3 -m venv "$RUNNER_TEMP/icon-venv"
+          "$RUNNER_TEMP/icon-venv/bin/pip" install Pillow
+
+      - name: Create Vihaanium icon
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SOURCE="$GITHUB_WORKSPACE/.github/themedaria/stopfollowingme/dontyodare/pleasebrowhy/iswear/iwilldoit/fineyoucanseeit/logo.png"
+
+          OUTPUT="$HOME/chromium/src/chrome/app/theme/chromium/mac"
+
+          mkdir -p "$OUTPUT"
+
+          if [[ ! -f "$SOURCE" ]]; then
+            echo "::error::Custom logo.png not found."
+            exit 1
+          fi
+
+          cat > "$RUNNER_TEMP/create_icon.py" <<'PY'
+          from PIL import Image, ImageDraw, ImageOps
+          import math
+          import sys
+
+          source = sys.argv[1]
+          output = sys.argv[2]
+
+          SIZE = 1024
+          CENTER = SIZE // 2
+
+          # Fit the original artwork into a square transparent canvas.
+          original = Image.open(source).convert("RGBA")
+          fitted = ImageOps.contain(original, (SIZE, SIZE))
+
+          artwork = Image.new(
+              "RGBA",
+              (SIZE, SIZE),
+              (0, 0, 0, 0)
+          )
+
+          artwork.alpha_composite(
+              fitted,
+              (
+                  (SIZE - fitted.width) // 2,
+                  (SIZE - fitted.height) // 2
+              )
+          )
+
+          # Create the outer Chromium-style ring.
+          outer = Image.new("L", (SIZE, SIZE), 0)
+          draw = ImageDraw.Draw(outer)
+
+          draw.ellipse(
+              (12, 12, SIZE - 12, SIZE - 12),
+              fill=255
+          )
+
+          # Three curved, swept tangential cuts.
+          def bezier(p0, p1, p2, p3, steps=160):
+              points = []
+
+              for i in range(steps + 1):
+                  t = i / steps
+                  u = 1 - t
+
+                  x = (
+                      u**3 * p0[0]
+                      + 3 * u**2 * t * p1[0]
+                      + 3 * u * t**2 * p2[0]
+                      + t**3 * p3[0]
+                  )
+
+                  y = (
+                      u**3 * p0[1]
+                      + 3 * u**2 * t * p1[1]
+                      + 3 * u * t**2 * p2[1]
+                      + t**3 * p3[1]
+                  )
+
+                  points.append((x, y))
+
+              return points
+
+          def polar(radius, angle):
+              angle = math.radians(angle)
+
+              return (
+                  CENTER + radius * math.cos(angle),
+                  CENTER + radius * math.sin(angle)
+              )
+
+          for angle in (-90, 30, 150):
+              p0 = polar(146, angle)
+              p1 = polar(255, angle + 8)
+              p2 = polar(390, angle + 32)
+              p3 = polar(510, angle + 55)
+
+              curve = bezier(p0, p1, p2, p3)
+
+              draw.line(
+                  curve,
+                  fill=0,
+                  width=24,
+                  joint="curve"
+              )
+
+          # Make the transparent gap separating the center.
+          draw.ellipse(
+              (
+                  CENTER - 146,
+                  CENTER - 146,
+                  CENTER + 146,
+                  CENTER + 146
+              ),
+              fill=0
+          )
+
+          # Separate center circle.
+          center_mask = Image.new("L", (SIZE, SIZE), 0)
+
+          ImageDraw.Draw(center_mask).ellipse(
+              (
+                  CENTER - 108,
+                  CENTER - 108,
+                  CENTER + 108,
+                  CENTER + 108
+              ),
+              fill=255
+          )
+
+          # Combine outer ring petals and center circle.
+          combined = Image.new("L", (SIZE, SIZE), 0)
+          combined = ImageChops_add(outer, center_mask)
+
+          artwork.putalpha(
+              ImageChops_multiply(
+                  artwork.getchannel("A"),
+                  combined
+              )
+          )
+
+          artwork.save(output, "PNG")
+
+          print(f"Created {output}")
+
+          def ImageChops_add(a, b):
+              from PIL import ImageChops
+              return ImageChops.lighter(a, b)
+
+          def ImageChops_multiply(a, b):
+              from PIL import ImageChops
+              return ImageChops.multiply(a, b)
+          PY
+
+          "$RUNNER_TEMP/icon-venv/bin/python" \
+            "$RUNNER_TEMP/create_icon.py" \
+            "$SOURCE" \
+            "$RUNNER_TEMP/vihaanium-icon.png"
+
+      - name: Convert icon to ICNS
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ICON="$RUNNER_TEMP/vihaanium-icon.png"
+
+          ICONSET="$RUNNER_TEMP/Vihaanium.iconset"
+
+          DEST="$HOME/chromium/src/chrome/app/theme/chromium/mac/app.icns"
+
+          mkdir -p "$ICONSET"
+
+          # Standard macOS iconset dimensions.
+          for SIZE in 16 32 128 256 512; do
+            sips -z "$SIZE" "$SIZE" "$ICON" \
+              --out "$ICONSET/icon_${SIZE}x${SIZE}.png" >/dev/null
+
+            DOUBLE=$((SIZE * 2))
+
+            sips -z "$DOUBLE" "$DOUBLE" "$ICON" \
+              --out "$ICONSET/icon_${SIZE}x${SIZE}@2x.png" >/dev/null
+          done
+
+          iconutil -c icns "$ICONSET" -o "$DEST"
+
+          echo "Created: $DEST"
+
+      # --------------------------------------------------
+      # 11. Chromium GN configuration
+      # --------------------------------------------------
+
+      - name: Generate GN configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$HOME/chromium/src"
+
           mkdir -p out/Default
-          cat << 'EOF' > out/Default/args.gn
+
+          cat > out/Default/args.gn <<'EOF'
           target_os = "mac"
           target_cpu = "x64"
-          mac_deployment_target = "12.0"
 
+          mac_deployment_target = "12.0"
+          mac_min_system_version = "12.0"
+
+          # Build configuration
           is_debug = false
           is_official_build = false
           is_component_build = false
+
           symbol_level = 0
           blink_symbol_level = 0
           v8_symbol_level = 0
-          enable_stripping = true
+
           use_thin_lto = false
           chrome_pgo_phase = 0
 
+          # Extensions and media
           enable_extensions = true
-          enable_js_type_check = false
           proprietary_codecs = true
           ffmpeg_branding = "Chrome"
 
+          # Preserve upstream DevTools, Gamepad and USB defaults.
+
+          # Disable expensive or unnecessary components
           enable_webrtc = false
           enable_pdf = false
           enable_printing = false
@@ -139,31 +559,137 @@ jobs:
           enable_mdns = false
           enable_service_discovery = false
           enable_hangout_services_extension = false
+
           safe_browsing_mode = 0
 
+          # Compilation cache
           cc_wrapper = "sccache"
           EOF
+
+          echo "=== GENERATED GN ARGS ==="
+          cat out/Default/args.gn
+
+      # --------------------------------------------------
+      # 12. Generate build files
+      # --------------------------------------------------
+
+      - name: Run GN
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$HOME/chromium/src"
+
           gn gen out/Default
 
-      - name: Build Vihaanium (autoninja)
-        working-directory: ${{ env.HOME }}/chromium/src
+      # --------------------------------------------------
+      # 13. Compile Vihaanium
+      # --------------------------------------------------
+
+      - name: Compile Vihaanium
+        shell: bash
         run: |
+          set -euo pipefail
+
+          cd "$HOME/chromium/src"
+
+          echo "=== BUILD START ==="
+          date
+
           autoninja -C out/Default chrome
-          sccache --show-stats
 
-      - name: Package & ad-hoc sign Vihaanium.app
-        working-directory: ${{ env.HOME }}/chromium/src/out/Default
+          echo "=== BUILD COMPLETE ==="
+          date
+
+      # --------------------------------------------------
+      # 14. Inspect sccache
+      # --------------------------------------------------
+
+      - name: Display sccache statistics
+        if: always()
         run: |
-          APP_BUNDLE=$(find . -maxdepth 1 -name "*.app" | head -n 1)
-          if [ "$APP_BUNDLE" != "./Vihaanium.app" ]; then
-            mv "$APP_BUNDLE" Vihaanium.app
-          fi
-          /usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion 12.0" Vihaanium.app/Contents/Info.plist
-          codesign --force --deep -s - Vihaanium.app
-          hdiutil create -volname "Vihaanium" -srcfolder Vihaanium.app -ov -format UDZO Vihaanium-macOS12-x64.dmg
+          sccache --show-stats || true
 
-      - name: Upload Vihaanium DMG artifact
+      # --------------------------------------------------
+      # 15. Rename application
+      # --------------------------------------------------
+
+      - name: Package Vihaanium application
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$HOME/chromium/src/out/Default"
+
+          if [[ ! -d "Chromium.app" ]]; then
+            echo "::error::Chromium.app was not produced."
+            find . -maxdepth 2 -name '*.app' -print
+            exit 1
+          fi
+
+          mv Chromium.app Vihaanium.app
+
+          APP="$PWD/Vihaanium.app"
+
+          PLIST="$APP/Contents/Info.plist"
+
+          # Set minimum macOS version.
+          if /usr/libexec/PlistBuddy \
+            -c "Print :LSMinimumSystemVersion" "$PLIST" \
+            >/dev/null 2>&1; then
+
+            /usr/libexec/PlistBuddy \
+              -c "Set :LSMinimumSystemVersion 12.0" "$PLIST"
+          else
+
+            /usr/libexec/PlistBuddy \
+              -c "Add :LSMinimumSystemVersion string 12.0" "$PLIST"
+          fi
+
+          # Ad-hoc signing.
+          codesign --force --deep -s - "$APP"
+
+          codesign --verify --deep --strict "$APP"
+
+          echo "=== APPLICATION ==="
+          ls -lah "$APP"
+
+          echo "=== MINIMUM OS ==="
+          /usr/libexec/PlistBuddy \
+            -c "Print :LSMinimumSystemVersion" "$PLIST"
+
+      # --------------------------------------------------
+      # 16. Create DMG
+      # --------------------------------------------------
+
+      - name: Create Vihaanium DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APP="$HOME/chromium/src/out/Default/Vihaanium.app"
+
+          OUTPUT="$GITHUB_WORKSPACE/Vihaanium-macOS12-x64.dmg"
+
+          hdiutil create \
+            -volname "Vihaanium" \
+            -srcfolder "$APP" \
+            -ov \
+            -format UDZO \
+            "$OUTPUT"
+
+          echo "=== DMG CREATED ==="
+          ls -lh "$OUTPUT"
+
+      # --------------------------------------------------
+      # 17. Upload artifact
+      # --------------------------------------------------
+
+      - name: Upload Vihaanium
         uses: actions/upload-artifact@v4
         with:
           name: Vihaanium-macOS12-x64
-          path: ${{ env.HOME }}/chromium/src/out/Default/Vihaanium-macOS12-x64.dmg
+          path: Vihaanium-macOS12-x64.dmg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
