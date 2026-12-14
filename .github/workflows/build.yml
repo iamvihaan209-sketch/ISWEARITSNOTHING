@@ -174,7 +174,7 @@ jobs:
           git checkout --detach "$CHROMIUM_REVISION"
 
           # Sync all DEPS at the pinned Chromium revision, not current main.
-          gclient sync --no-history --revision="src@$CHROMIUM_REVISION"
+          gclient sync --no-history --nohooks --revision="src@$CHROMIUM_REVISION"
           gclient runhooks
 
           echo "=== PINNED CHROMIUM CHECKOUT ==="
@@ -232,15 +232,6 @@ jobs:
 
           # These are Chromium-side fixes only. Brave profile/New Tab patches
           # are intentionally excluded so Vihaanium keeps Chromium's UI.
-          declare -A PATCHES=(
-            ["chromium-macos12-sdk-compat.patch"]="e924832aa13f059eed52debcee18fec5710bae83"
-            ["chromium-macos12-opengl-compat.patch"]="9199b7a8c1736619f78cd8dfb7a8ab1538529075"
-            ["chromium-macos12-auto-opengl.patch"]="71d4680d0bf69648ce7ebc8f07f4799f79d60212"
-            ["chromium-macos12-opengl-static-image-loading.patch"]="e978b1c2831934491a4c70e7fd72902e3ccd4fe7"
-            ["chromium-macos12-fullscreen-input.patch"]="f8150064af094b5398399f9f58d39be86ac96f90"
-            ["chromium-macos12-opengl-page-compositing.patch"]="eb45f278096ddc0e8583ea54f755a4bb14238b5f"
-          )
-
           ORDER=(
             chromium-macos12-sdk-compat.patch
             chromium-macos12-opengl-compat.patch
@@ -258,7 +249,15 @@ jobs:
             curl --fail --location --retry 3 "$URL" --output "$PATCH"
 
             ACTUAL="$(git hash-object "$PATCH")"
-            EXPECTED="${PATCHES[$NAME]}"
+            case "$NAME" in
+              chromium-macos12-sdk-compat.patch) EXPECTED="e924832aa13f059eed52debcee18fec5710bae83" ;;
+              chromium-macos12-opengl-compat.patch) EXPECTED="9199b7a8c1736619f78cd8dfb7a8ab1538529075" ;;
+              chromium-macos12-auto-opengl.patch) EXPECTED="71d4680d0bf69648ce7ebc8f07f4799f79d60212" ;;
+              chromium-macos12-opengl-static-image-loading.patch) EXPECTED="e978b1c2831934491a4c70e7fd72902e3ccd4fe7" ;;
+              chromium-macos12-fullscreen-input.patch) EXPECTED="f8150064af094b5398399f9f58d39be86ac96f90" ;;
+              chromium-macos12-opengl-page-compositing.patch) EXPECTED="eb45f278096ddc0e8583ea54f755a4bb14238b5f" ;;
+              *) echo "::error::Unexpected patch: $NAME"; exit 1 ;;
+            esac
 
             if [[ "$ACTUAL" != "$EXPECTED" ]]; then
               echo "::error::Upstream patch integrity check failed for $NAME"
@@ -275,7 +274,7 @@ jobs:
           echo "Applied all six verified Chromium-only Monterey patches."
 
       # --------------------------------------------------
-      # 8. macOS 12 compatibility modifications
+      # 9. macOS 12 compatibility modifications
       # --------------------------------------------------
 
       - name: Patch macOS deployment target
@@ -344,7 +343,7 @@ jobs:
           PY
 
       # --------------------------------------------------
-      # 9. Vihaanium branding
+      # 10. Vihaanium branding
       # --------------------------------------------------
 
       - name: Rebrand Chromium
@@ -383,7 +382,7 @@ jobs:
           PY
 
       # --------------------------------------------------
-      # 10. Generate custom Chromium-shaped icon
+      # 11. Generate custom Chromium-shaped icon
       # --------------------------------------------------
 
       - name: Install Pillow
@@ -577,7 +576,7 @@ jobs:
           echo "Created: $DEST"
 
       # --------------------------------------------------
-      # 11. Chromium GN configuration
+      # 12. Chromium GN configuration
       # --------------------------------------------------
 
       - name: Generate GN configuration
@@ -641,7 +640,7 @@ jobs:
           cat out/Default/args.gn
 
       # --------------------------------------------------
-      # 12. Generate build files
+      # 13. Generate build files
       # --------------------------------------------------
 
       - name: Run GN
@@ -654,7 +653,7 @@ jobs:
           gn gen out/Default
 
       # --------------------------------------------------
-      # 13. Compile Vihaanium
+      # 14. Compile Vihaanium
       # --------------------------------------------------
 
       - name: Compile Vihaanium
@@ -673,7 +672,7 @@ jobs:
           date
 
       # --------------------------------------------------
-      # 14. Inspect sccache
+      # 15. Inspect sccache
       # --------------------------------------------------
 
       - name: Display sccache statistics
@@ -682,7 +681,7 @@ jobs:
           sccache --show-stats || true
 
       # --------------------------------------------------
-      # 15. Rename application
+      # 16. Rename application
       # --------------------------------------------------
 
       - name: Package Vihaanium application
@@ -730,7 +729,7 @@ jobs:
             -c "Print :LSMinimumSystemVersion" "$PLIST"
 
       # --------------------------------------------------
-      # 16. Create DMG
+      # 17. Create DMG
       # --------------------------------------------------
 
       - name: Create Vihaanium DMG
@@ -753,7 +752,7 @@ jobs:
           ls -lh "$OUTPUT"
 
       # --------------------------------------------------
-      # 17. Upload artifact
+      # 18. Upload artifact
       # --------------------------------------------------
 
       - name: Upload Vihaanium
