@@ -552,7 +552,7 @@ jobs:
           use_cups = false
           enable_widevine = false
           enable_spellcheck = false
-          enable_supervised_users = false
+          enable_supervised_users = true
           enable_vr = false
           enable_nacl = false
           enable_remoting = false
