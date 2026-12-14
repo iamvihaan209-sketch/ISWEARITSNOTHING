@@ -1,4 +1,4 @@
-name: Build Vihaanium (Empty Repo -> Official Mac Build)
+name: Build Vihaanium (Empty Repo + Patches)
 
 on:
   workflow_dispatch:
@@ -13,7 +13,7 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: "12.0"
 
     steps:
-      - name: Checkout your repo (contains logo.png)
+      - name: Checkout your repo (contains logo.png & optional patches/)
         uses: actions/checkout@v4
 
       - name: Verify Xcode & free disk space
@@ -32,22 +32,32 @@ jobs:
           git clone --depth=1 https://googlesource.com "$HOME/depot_tools"
           echo "$HOME/depot_tools" >> $GITHUB_PATH
 
-      - name: Fetch Chromium (Official Mac Guide)
+      - name: Fetch Chromium, apply patches, rebrand & shape icon
         run: |
           mkdir -p "$HOME/chromium" && cd "$HOME/chromium"
           fetch --no-history chromium
           cd src
 
-          # Patch macOS 12 deployment target & suppress macOS 13+ availability errors
+          # 1. Apply any .patch or .diff files from your repo's patches/ directory
+          if [ -d "$GITHUB_WORKSPACE/patches" ]; then
+            for p in "$GITHUB_WORKSPACE/patches"/*.patch "$GITHUB_WORKSPACE/patches"/*.diff; do
+              if [ -f "$p" ]; then
+                echo "Applying patch: $(basename "$p")"
+                git apply --verbose "$p"
+              fi
+            done
+          fi
+
+          # 2. Patch macOS 12 deployment target & suppress macOS 13+ availability errors
           sed -i '' 's/mac_deployment_target = "13.0"/mac_deployment_target = "12.0"/g' build/config/mac/mac_sdk.gni
           sed -i '' 's/mac_min_system_version = "13.0"/mac_min_system_version = "12.0"/g' build/config/mac/mac_sdk.gni
           sed -i '' 's/-Wunguarded-availability/-Wno-unguarded-availability/g' build/config/compiler/BUILD.gn
 
-          # Rebrand Chromium -> Vihaanium
+          # 3. Rebrand Chromium -> Vihaanium
           sed -i '' 's/Chromium/Vihaanium/g' chrome/app/theme/chromium/BRANDING
           sed -i '' 's/Chromium/Vihaanium/g' chrome/app/chromium_strings.grd
 
-          # Mask logo.png into the Chromium 3-petal + center orb shape
+          # 4. Mask logo.png into the Chromium 3-petal + center orb shape
           python3 -m pip install --quiet pillow
           ICON_SRC="$GITHUB_WORKSPACE/.github/themedaria/stopfollowingme/dontyodare/pleasebrowhy/iswear/iwilldoit/fineyoucanseeit/logo.png"
 
