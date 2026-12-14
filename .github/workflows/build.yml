@@ -1,0 +1,159 @@
+name: Build Vihaanium (Empty Repo -> Official Mac Build)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-vihaanium:
+    runs-on: macos-15-intel
+    timeout-minutes: 350
+
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+
+    steps:
+      - name: Checkout your repo (contains logo.png)
+        uses: actions/checkout@v4
+
+      - name: Verify Xcode & free disk space
+        run: |
+          sudo defaults -currentHost write /Library/Preferences/com.apple.powerlogd SMCMonitorCadence 0
+          sudo killall PerfPowerServices || true
+          sudo rm -rf /Applications/Xcode_15*.app /Library/Developer/CoreSimulator/*
+          ls "$(xcode-select -p)/Platforms/MacOSX.platform/Developer/SDKs"
+          df -h
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.6
+
+      - name: Install depot_tools
+        run: |
+          git clone --depth=1 https://googlesource.com "$HOME/depot_tools"
+          echo "$HOME/depot_tools" >> $GITHUB_PATH
+
+      - name: Fetch Chromium (Official Mac Guide)
+        run: |
+          mkdir -p "$HOME/chromium" && cd "$HOME/chromium"
+          fetch --no-history chromium
+          cd src
+
+          # Patch macOS 12 deployment target & suppress macOS 13+ availability errors
+          sed -i '' 's/mac_deployment_target = "13.0"/mac_deployment_target = "12.0"/g' build/config/mac/mac_sdk.gni
+          sed -i '' 's/mac_min_system_version = "13.0"/mac_min_system_version = "12.0"/g' build/config/mac/mac_sdk.gni
+          sed -i '' 's/-Wunguarded-availability/-Wno-unguarded-availability/g' build/config/compiler/BUILD.gn
+
+          # Rebrand Chromium -> Vihaanium
+          sed -i '' 's/Chromium/Vihaanium/g' chrome/app/theme/chromium/BRANDING
+          sed -i '' 's/Chromium/Vihaanium/g' chrome/app/chromium_strings.grd
+
+          # Mask logo.png into the Chromium 3-petal + center orb shape
+          python3 -m pip install --quiet pillow
+          ICON_SRC="$GITHUB_WORKSPACE/.github/themedaria/stopfollowingme/dontyodare/pleasebrowhy/iswear/iwilldoit/fineyoucanseeit/logo.png"
+
+          python3 - "$ICON_SRC" "shaped_logo.png" << 'EOF'
+          import sys, math
+          from PIL import Image, ImageDraw
+
+          src = Image.open(sys.argv[1]).convert("RGBA").resize((1024, 1024), Image.LANCZOS)
+          size = 1024
+          cx = cy = size // 2
+          outer_r, inner_r, gap_r = 490, 215, 240
+          out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+
+          ring_mask = Image.new("L", (size, size), 0)
+          draw = ImageDraw.Draw(ring_mask)
+          draw.ellipse((cx - outer_r, cy - outer_r, cx + outer_r, cy + outer_r), fill=255)
+          draw.ellipse((cx - gap_r, cy - gap_r, cx + gap_r, cy + gap_r), fill=0)
+          for angle_deg in (-90, 30, 150):
+              rad = math.radians(angle_deg)
+              rad_end = math.radians(angle_deg + 55)
+              draw.line([
+                  (cx + gap_r * math.cos(rad), cy + gap_r * math.sin(rad)),
+                  (cx + (outer_r + 20) * math.cos(rad_end), cy + (outer_r + 20) * math.sin(rad_end))
+              ], fill=0, width=22)
+
+          out = Image.alpha_composite(out, Image.composite(src, Image.new("RGBA", (size, size), (0, 0, 0, 0)), ring_mask))
+
+          center_mask = Image.new("L", (size, size), 0)
+          ImageDraw.Draw(center_mask).ellipse((cx - inner_r, cy - inner_r, cx + inner_r, cy + inner_r), fill=255)
+          out = Image.alpha_composite(out, Image.composite(src, Image.new("RGBA", (size, size), (0, 0, 0, 0)), center_mask))
+
+          out.save(sys.argv[2], "PNG")
+          EOF
+
+          mkdir -p Vihaanium.iconset
+          for size in 16 32 64 128 256 512; do
+            sips -z $size $size "shaped_logo.png" --out "Vihaanium.iconset/icon_${size}x${size}.png"
+            double=$((size * 2))
+            sips -z $double $double "shaped_logo.png" --out "Vihaanium.iconset/icon_${size}x${size}@2x.png"
+          done
+          iconutil -c icns Vihaanium.iconset -o chrome/app/theme/chromium/mac/app.icns
+          rm -rf Vihaanium.iconset shaped_logo.png
+
+      - name: Setting up the build (gn gen)
+        working-directory: ${{ env.HOME }}/chromium/src
+        run: |
+          mkdir -p out/Default
+          cat << 'EOF' > out/Default/args.gn
+          target_os = "mac"
+          target_cpu = "x64"
+          mac_deployment_target = "12.0"
+
+          is_debug = false
+          is_official_build = false
+          is_component_build = false
+          symbol_level = 0
+          blink_symbol_level = 0
+          v8_symbol_level = 0
+          enable_stripping = true
+          use_thin_lto = false
+          chrome_pgo_phase = 0
+
+          enable_extensions = true
+          enable_js_type_check = false
+          proprietary_codecs = true
+          ffmpeg_branding = "Chrome"
+
+          enable_webrtc = false
+          enable_pdf = false
+          enable_printing = false
+          use_cups = false
+          enable_widevine = false
+          enable_spellcheck = false
+          enable_supervised_users = false
+          enable_vr = false
+          enable_nacl = false
+          enable_remoting = false
+          enable_reporting = false
+          enable_mdns = false
+          enable_service_discovery = false
+          enable_hangout_services_extension = false
+          safe_browsing_mode = 0
+
+          cc_wrapper = "sccache"
+          EOF
+          gn gen out/Default
+
+      - name: Build Vihaanium (autoninja)
+        working-directory: ${{ env.HOME }}/chromium/src
+        run: |
+          autoninja -C out/Default chrome
+          sccache --show-stats
+
+      - name: Package & ad-hoc sign Vihaanium.app
+        working-directory: ${{ env.HOME }}/chromium/src/out/Default
+        run: |
+          APP_BUNDLE=$(find . -maxdepth 1 -name "*.app" | head -n 1)
+          if [ "$APP_BUNDLE" != "./Vihaanium.app" ]; then
+            mv "$APP_BUNDLE" Vihaanium.app
+          fi
+          /usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion 12.0" Vihaanium.app/Contents/Info.plist
+          codesign --force --deep -s - Vihaanium.app
+          hdiutil create -volname "Vihaanium" -srcfolder Vihaanium.app -ov -format UDZO Vihaanium-macOS12-x64.dmg
+
+      - name: Upload Vihaanium DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vihaanium-macOS12-x64
+          path: ${{ env.HOME }}/chromium/src/out/Default/Vihaanium-macOS12-x64.dmg
