@@ -29,6 +29,7 @@ jobs:
       SCCACHE_CACHE_SIZE: "8G"
       TARGET_CPU: "x64"
       MAC_DEPLOYMENT_TARGET: "12.0"
+      CHROMIUM_REVISION: "feb46ee808abee961e9321277b70b55697d3f8ad"
       CHROMIUM_DIR: ${{ github.workspace }}/../chromium
 
     steps:
@@ -164,10 +165,19 @@ jobs:
           mkdir -p "$HOME/chromium"
           cd "$HOME/chromium"
 
-          fetch --no-history chromium
+          # Fetch the Chromium checkout, then pin it to the exact revision
+          # used by the Monterey compatibility recipe (Chromium 159.0.8154.59).
+          fetch --no-history --nohooks chromium
 
-          echo "=== CHROMIUM CHECKOUT ==="
           cd src
+          git fetch --depth=1 origin "$CHROMIUM_REVISION"
+          git checkout --detach "$CHROMIUM_REVISION"
+
+          # Sync all DEPS at the pinned Chromium revision, not current main.
+          gclient sync --no-history --revision="src@$CHROMIUM_REVISION"
+          gclient runhooks
+
+          echo "=== PINNED CHROMIUM CHECKOUT ==="
           git log -1 --oneline
 
       # --------------------------------------------------
@@ -203,6 +213,66 @@ jobs:
           )
 
           echo "Applied $PATCH_COUNT patches."
+
+      # --------------------------------------------------
+      # 8. Import generic Monterey compatibility patches
+      # --------------------------------------------------
+
+      - name: Apply Monterey compatibility patches
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SRC="$HOME/chromium/src"
+          PATCH_DIR="$RUNNER_TEMP/vihaanium-macos12-patches"
+          UPSTREAM_COMMIT="eab7903d48d8121ea0b06ccb435a4daf64e39dee"
+          UPSTREAM_RECIPE="recipes/brave-1.101.63"
+
+          mkdir -p "$PATCH_DIR"
+
+          # These are Chromium-side fixes only. Brave profile/New Tab patches
+          # are intentionally excluded so Vihaanium keeps Chromium's UI.
+          declare -A PATCHES=(
+            ["chromium-macos12-sdk-compat.patch"]="e924832aa13f059eed52debcee18fec5710bae83"
+            ["chromium-macos12-opengl-compat.patch"]="9199b7a8c1736619f78cd8dfb7a8ab1538529075"
+            ["chromium-macos12-auto-opengl.patch"]="71d4680d0bf69648ce7ebc8f07f4799f79d60212"
+            ["chromium-macos12-opengl-static-image-loading.patch"]="e978b1c2831934491a4c70e7fd72902e3ccd4fe7"
+            ["chromium-macos12-fullscreen-input.patch"]="f8150064af094b5398399f9f58d39be86ac96f90"
+            ["chromium-macos12-opengl-page-compositing.patch"]="eb45f278096ddc0e8583ea54f755a4bb14238b5f"
+          )
+
+          ORDER=(
+            chromium-macos12-sdk-compat.patch
+            chromium-macos12-opengl-compat.patch
+            chromium-macos12-auto-opengl.patch
+            chromium-macos12-opengl-static-image-loading.patch
+            chromium-macos12-fullscreen-input.patch
+            chromium-macos12-opengl-page-compositing.patch
+          )
+
+          for NAME in "${ORDER[@]}"; do
+            PATCH="$PATCH_DIR/$NAME"
+            URL="https://raw.githubusercontent.com/amstel8/legacy-brave-electron-opengl/$UPSTREAM_COMMIT/$UPSTREAM_RECIPE/$NAME"
+
+            echo "Downloading $NAME"
+            curl --fail --location --retry 3 "$URL" --output "$PATCH"
+
+            ACTUAL="$(git hash-object "$PATCH")"
+            EXPECTED="${PATCHES[$NAME]}"
+
+            if [[ "$ACTUAL" != "$EXPECTED" ]]; then
+              echo "::error::Upstream patch integrity check failed for $NAME"
+              echo "Expected: $EXPECTED"
+              echo "Actual:   $ACTUAL"
+              exit 1
+            fi
+
+            git -C "$SRC" apply --check "$PATCH"
+            git -C "$SRC" apply "$PATCH"
+            echo "Applied verified patch: $NAME"
+          done
+
+          echo "Applied all six verified Chromium-only Monterey patches."
 
       # --------------------------------------------------
       # 8. macOS 12 compatibility modifications
@@ -552,7 +622,7 @@ jobs:
           use_cups = false
           enable_widevine = false
           enable_spellcheck = false
-          enable_supervised_users = true
+          enable_supervised_users = false
           enable_vr = false
           enable_nacl = false
           enable_remoting = false
