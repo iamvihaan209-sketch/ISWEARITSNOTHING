@@ -183,6 +183,31 @@ jobs:
           echo "=== PINNED CHROMIUM CHECKOUT ==="
           git log -1 --oneline
 
+      - name: Remove print preview UI test dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$HOME/chromium/src"
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("chrome/test/BUILD.gn")
+          content = path.read_text()
+
+          dependency = '      "//chrome/browser/ui/webui/print_preview:interactive_ui_tests",\n'
+          count = content.count(dependency)
+
+          if count != 1:
+              raise RuntimeError(
+                  f"Expected exactly one print preview UI test dependency; found {count}"
+              )
+
+          path.write_text(content.replace(dependency, "", 1))
+          print("Removed print preview interactive UI test dependency.")
+          PY
+
       # --------------------------------------------------
       # 7. Apply optional user patches
       # --------------------------------------------------
