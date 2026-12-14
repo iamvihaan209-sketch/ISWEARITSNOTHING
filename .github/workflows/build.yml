@@ -3,6 +3,9 @@ name: Build Vihaanium
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches:
+      - main
   push:
     branches:
       - main
@@ -29,6 +32,7 @@ jobs:
       SCCACHE_CACHE_SIZE: "8G"
       TARGET_CPU: "x64"
       MAC_DEPLOYMENT_TARGET: "12.0"
+      CHROMIUM_REVISION: "feb46ee808abee961e9321277b70b55697d3f8ad"
       CHROMIUM_DIR: ${{ github.workspace }}/../chromium
 
     steps:
@@ -164,11 +168,45 @@ jobs:
           mkdir -p "$HOME/chromium"
           cd "$HOME/chromium"
 
-          fetch --no-history chromium
+          # Fetch the Chromium checkout, then pin it to the exact revision
+          # used by the Monterey compatibility recipe (Chromium 159.0.8154.59).
+          fetch --no-history --nohooks chromium
 
-          echo "=== CHROMIUM CHECKOUT ==="
           cd src
+          git fetch --depth=1 origin "$CHROMIUM_REVISION"
+          git checkout --detach "$CHROMIUM_REVISION"
+
+          # Sync all DEPS at the pinned Chromium revision, not current main.
+          gclient sync --no-history --nohooks --revision="src@$CHROMIUM_REVISION"
+          gclient runhooks
+
+          echo "=== PINNED CHROMIUM CHECKOUT ==="
           git log -1 --oneline
+
+      - name: Remove print preview UI test dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$HOME/chromium/src"
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("chrome/test/BUILD.gn")
+          content = path.read_text()
+
+          dependency = '      "//chrome/browser/ui/webui/print_preview:interactive_ui_tests",\n'
+          count = content.count(dependency)
+
+          if count != 1:
+              raise RuntimeError(
+                  f"Expected exactly one print preview UI test dependency; found {count}"
+              )
+
+          path.write_text(content.replace(dependency, "", 1))
+          print("Removed print preview interactive UI test dependency.")
+          PY
 
       # --------------------------------------------------
       # 7. Apply optional user patches
@@ -205,7 +243,66 @@ jobs:
           echo "Applied $PATCH_COUNT patches."
 
       # --------------------------------------------------
-      # 8. macOS 12 compatibility modifications
+      # 8. Import generic Monterey compatibility patches
+      # --------------------------------------------------
+
+      - name: Apply Monterey compatibility patches
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SRC="$HOME/chromium/src"
+          PATCH_DIR="$RUNNER_TEMP/vihaanium-macos12-patches"
+          UPSTREAM_COMMIT="eab7903d48d8121ea0b06ccb435a4daf64e39dee"
+          UPSTREAM_RECIPE="recipes/brave-1.101.63"
+
+          mkdir -p "$PATCH_DIR"
+
+          # These are Chromium-side fixes only. Brave profile/New Tab patches
+          # are intentionally excluded so Vihaanium keeps Chromium's UI.
+          ORDER=(
+            chromium-macos12-sdk-compat.patch
+            chromium-macos12-opengl-compat.patch
+            chromium-macos12-auto-opengl.patch
+            chromium-macos12-opengl-static-image-loading.patch
+            chromium-macos12-fullscreen-input.patch
+            chromium-macos12-opengl-page-compositing.patch
+          )
+
+          for NAME in "${ORDER[@]}"; do
+            PATCH="$PATCH_DIR/$NAME"
+            URL="https://raw.githubusercontent.com/amstel8/legacy-brave-electron-opengl/$UPSTREAM_COMMIT/$UPSTREAM_RECIPE/$NAME"
+
+            echo "Downloading $NAME"
+            curl --fail --location --retry 3 "$URL" --output "$PATCH"
+
+            ACTUAL="$(git hash-object "$PATCH")"
+            case "$NAME" in
+              chromium-macos12-sdk-compat.patch) EXPECTED="e924832aa13f059eed52debcee18fec5710bae83" ;;
+              chromium-macos12-opengl-compat.patch) EXPECTED="9199b7a8c1736619f78cd8dfb7a8ab1538529075" ;;
+              chromium-macos12-auto-opengl.patch) EXPECTED="71d4680d0bf69648ce7ebc8f07f4799f79d60212" ;;
+              chromium-macos12-opengl-static-image-loading.patch) EXPECTED="e978b1c2831934491a4c70e7fd72902e3ccd4fe7" ;;
+              chromium-macos12-fullscreen-input.patch) EXPECTED="f8150064af094b5398399f9f58d39be86ac96f90" ;;
+              chromium-macos12-opengl-page-compositing.patch) EXPECTED="eb45f278096ddc0e8583ea54f755a4bb14238b5f" ;;
+              *) echo "::error::Unexpected patch: $NAME"; exit 1 ;;
+            esac
+
+            if [[ "$ACTUAL" != "$EXPECTED" ]]; then
+              echo "::error::Upstream patch integrity check failed for $NAME"
+              echo "Expected: $EXPECTED"
+              echo "Actual:   $ACTUAL"
+              exit 1
+            fi
+
+            git -C "$SRC" apply --check "$PATCH"
+            git -C "$SRC" apply "$PATCH"
+            echo "Applied verified patch: $NAME"
+          done
+
+          echo "Applied all six verified Chromium-only Monterey patches."
+
+      # --------------------------------------------------
+      # 9. macOS 12 compatibility modifications
       # --------------------------------------------------
 
       - name: Patch macOS deployment target
@@ -274,7 +371,7 @@ jobs:
           PY
 
       # --------------------------------------------------
-      # 9. Vihaanium branding
+      # 10. Vihaanium branding
       # --------------------------------------------------
 
       - name: Rebrand Chromium
@@ -313,7 +410,7 @@ jobs:
           PY
 
       # --------------------------------------------------
-      # 10. Generate custom Chromium-shaped icon
+      # 11. Generate custom Chromium-shaped icon
       # --------------------------------------------------
 
       - name: Install Pillow
@@ -507,7 +604,7 @@ jobs:
           echo "Created: $DEST"
 
       # --------------------------------------------------
-      # 11. Chromium GN configuration
+      # 12. Chromium GN configuration
       # --------------------------------------------------
 
       - name: Generate GN configuration
@@ -552,7 +649,6 @@ jobs:
           use_cups = false
           enable_widevine = false
           enable_spellcheck = false
-          enable_supervised_users = true
           enable_vr = false
           enable_nacl = false
           enable_remoting = false
@@ -571,7 +667,7 @@ jobs:
           cat out/Default/args.gn
 
       # --------------------------------------------------
-      # 12. Generate build files
+      # 13. Generate build files
       # --------------------------------------------------
 
       - name: Run GN
@@ -584,7 +680,7 @@ jobs:
           gn gen out/Default
 
       # --------------------------------------------------
-      # 13. Compile Vihaanium
+      # 14. Compile Vihaanium
       # --------------------------------------------------
 
       - name: Compile Vihaanium
@@ -603,7 +699,7 @@ jobs:
           date
 
       # --------------------------------------------------
-      # 14. Inspect sccache
+      # 15. Inspect sccache
       # --------------------------------------------------
 
       - name: Display sccache statistics
@@ -612,7 +708,7 @@ jobs:
           sccache --show-stats || true
 
       # --------------------------------------------------
-      # 15. Rename application
+      # 16. Rename application
       # --------------------------------------------------
 
       - name: Package Vihaanium application
@@ -660,7 +756,7 @@ jobs:
             -c "Print :LSMinimumSystemVersion" "$PLIST"
 
       # --------------------------------------------------
-      # 16. Create DMG
+      # 17. Create DMG
       # --------------------------------------------------
 
       - name: Create Vihaanium DMG
@@ -683,7 +779,7 @@ jobs:
           ls -lh "$OUTPUT"
 
       # --------------------------------------------------
-      # 17. Upload artifact
+      # 18. Upload artifact
       # --------------------------------------------------
 
       - name: Upload Vihaanium
