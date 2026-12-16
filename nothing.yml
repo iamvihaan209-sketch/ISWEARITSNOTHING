@@ -1,0 +1,41 @@
+name: Build Non-Accelerate whisper-server (macOS 12 x86_64)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout whisper.cpp
+        uses: actions/checkout@v4
+        with:
+          repository: ggml-org/whisper.cpp
+          ref: master
+
+      - name: Configure CMake (No Accelerate / No Metal)
+        run: |
+          cmake -B build \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+            -DGGML_ACCELERATE=OFF \
+            -DGGML_METAL=OFF \
+            -DGGML_BLAS=OFF \
+            -DWHISPER_BUILD_SERVER=ON \
+            -DWHISPER_BUILD_EXAMPLES=ON \
+            -DBUILD_SHARED_LIBS=OFF
+
+      - name: Build whisper-server
+        run: cmake --build build --target whisper-server -j4 --config Release
+
+      - name: Verify symbols & prepare binary
+        run: |
+          otool -L build/bin/whisper-server
+          cp build/bin/whisper-server whisper-server-darwin-x64
+          chmod +x whisper-server-darwin-x64
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: whisper-server-darwin-x64
+          path: whisper-server-darwin-x64
