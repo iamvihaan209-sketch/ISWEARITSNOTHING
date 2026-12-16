@@ -1,4 +1,4 @@
-name: Build Non-Accelerate whisper-server (macOS 12 x86_64)
+name: Build OpenWhispr Servers (macOS 12 x86_64)
 
 on:
   workflow_dispatch:
@@ -7,35 +7,53 @@ jobs:
   build:
     runs-on: macos-15-intel
     steps:
-      - name: Checkout whisper.cpp
-        uses: actions/checkout@v4
-        with:
-          repository: ggml-org/whisper.cpp
-          ref: master
+      - name: Install build dependencies
+        run: brew install cmake
 
-      - name: Configure CMake (No Accelerate / No Metal)
+      - name: Build whisper-server (GGML_ACCELERATE=OFF)
         run: |
+          git clone --depth 1 https://github.com/ggml-org/whisper.cpp.git
+          cd whisper.cpp
           cmake -B build \
             -DCMAKE_OSX_ARCHITECTURES=x86_64 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
             -DGGML_ACCELERATE=OFF \
             -DGGML_METAL=OFF \
-            -DGGML_BLAS=OFF \
+            -DBUILD_SHARED_LIBS=OFF \
             -DWHISPER_BUILD_SERVER=ON \
-            -DWHISPER_BUILD_EXAMPLES=ON \
-            -DBUILD_SHARED_LIBS=OFF
+            -DWHISPER_BUILD_EXAMPLES=OFF \
+            -DWHISPER_BUILD_TESTS=OFF
+          cmake --build build --config Release --target whisper-server -j$(sysctl -n hw.ncpu)
+          mkdir -p ../dist
+          cp build/bin/whisper-server ../dist/whisper-server-darwin-x64
 
-      - name: Build whisper-server
-        run: cmake --build build --target whisper-server -j4 --config Release
-
-      - name: Verify symbols & prepare binary
+      - name: Build llama-server (GGML_ACCELERATE=OFF)
         run: |
-          otool -L build/bin/whisper-server
-          cp build/bin/whisper-server whisper-server-darwin-x64
-          chmod +x whisper-server-darwin-x64
+          git clone --depth 1 https://github.com/ggml-org/llama.cpp.git
+          cd llama.cpp
+          cmake -B build \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+            -DGGML_ACCELERATE=OFF \
+            -DGGML_METAL=OFF \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DLLAMA_BUILD_SERVER=ON \
+            -DLLAMA_BUILD_CURL=OFF \
+            -DLLAMA_BUILD_TESTS=OFF \
+            -DLLAMA_BUILD_EXAMPLES=OFF
+          cmake --build build --config Release --target llama-server -j$(sysctl -n hw.ncpu)
+          mkdir -p ../dist
+          cp build/bin/llama-server ../dist/llama-server-darwin-x64
 
-      - name: Upload artifact
+      - name: Verify x86_64 Mach-O & deployment target
+        run: |
+          file dist/*
+          otool -L dist/*
+          vtool -show-build dist/whisper-server-darwin-x64 | grep -E "platform|minos"
+          vtool -show-build dist/llama-server-darwin-x64 | grep -E "platform|minos"
+
+      - name: Upload patched binaries
         uses: actions/upload-artifact@v4
         with:
-          name: whisper-server-darwin-x64
-          path: whisper-server-darwin-x64
+          name: openwhispr-monterey-x64
+          path: dist/*
