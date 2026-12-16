@@ -17,8 +17,7 @@ jobs:
             -DGGML_ACCELERATE=OFF \
             -DGGML_METAL=OFF \
             -DBUILD_SHARED_LIBS=OFF \
-            -DWHISPER_BUILD_SERVER=ON \
-            -DWHISPER_BUILD_EXAMPLES=OFF \
+            -DWHISPER_BUILD_EXAMPLES=ON \
             -DWHISPER_BUILD_TESTS=OFF
           cmake --build build --config Release --target whisper-server -j$(sysctl -n hw.ncpu)
           mkdir -p ../dist
